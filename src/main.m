@@ -3,9 +3,6 @@
 #import <IOKit/IOKitLib.h>
 #import <dlfcn.h>
 
-// Private CoreGraphics session dictionary helper
-extern CFDictionaryRef CGSessionCopyCurrentDictionary(void);
-
 // Private IOHIDEventSystemClient declarations
 typedef struct __IOHIDEventSystemClient *IOHIDEventSystemClientRef;
 typedef void (*IOHIDEventSystemClientPropertyChangedCallback)(
@@ -50,31 +47,28 @@ extern void IOHIDEventSystemClientScheduleWithDispatchQueue(
 
 static DFRBrightnessClient *gDFRClient = nil;
 static Class gDFRClass = Nil;
-static BOOL gWasInactive = NO;
+static io_service_t gRootDomain = IO_OBJECT_NULL;
+static BOOL gWasLidClosed = NO;
+static BOOL gWasDisplayAsleep = NO;
 
 static void scheduleBurstCheck(void);
 
-static BOOL cfDictBoolValue(CFDictionaryRef dict, CFStringRef key, BOOL defaultValue) {
-    CFTypeRef val = CFDictionaryGetValue(dict, key);
-    if (val != NULL && CFGetTypeID(val) == CFBooleanGetTypeID()) {
-        return CFBooleanGetValue((CFBooleanRef)val);
+// On degraded Touch Bars every state below full brightness flickers: dimming steps 2-4 and
+// "off" alike. So the Touch Bar is held at full brightness whenever the Mac is awake, including
+// while the screen is asleep or locked. The only exception is a closed lid.
+static BOOL isLidClosed(void) {
+    if (gRootDomain == IO_OBJECT_NULL) {
+        gRootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+        if (gRootDomain == IO_OBJECT_NULL) {
+            return NO;
+        }
     }
-    return defaultValue;
-}
-
-static BOOL isSessionActiveAndDisplayAwake(void) {
-    if (CGDisplayIsAsleep(CGMainDisplayID())) {
-        return NO;
+    CFTypeRef val = IORegistryEntryCreateCFProperty(gRootDomain, CFSTR("AppleClamshellState"), kCFAllocatorDefault, 0);
+    BOOL closed = val != NULL && CFGetTypeID(val) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)val);
+    if (val != NULL) {
+        CFRelease(val);
     }
-
-    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
-    if (session != NULL) {
-        BOOL onConsole = cfDictBoolValue(session, CFSTR("kCGSSessionOnConsoleKey"), YES);
-        BOOL screenLocked = cfDictBoolValue(session, CFSTR("CGSSessionScreenIsLocked"), NO);
-        CFRelease(session);
-        return onConsole && !screenLocked;
-    }
-    return YES;
+    return closed;
 }
 
 static void initDFRClient(void) {
@@ -98,13 +92,17 @@ static void initDFRClient(void) {
 
 static void ensureTouchBarAwake(void) {
     @autoreleasepool {
-        if (!isSessionActiveAndDisplayAwake()) {
-            gWasInactive = YES;
+        if (isLidClosed()) {
+            gWasLidClosed = YES;
             return;
         }
 
-        if (gDFRClient == nil || gWasInactive) {
-            gWasInactive = NO;
+        // Re-create the client when the lid opens or the display wakes, since a system sleep can leave it stale.
+        BOOL displayAsleep = CGDisplayIsAsleep(CGMainDisplayID());
+        BOOL reinit = gDFRClient == nil || gWasLidClosed || (gWasDisplayAsleep && !displayAsleep);
+        gWasLidClosed = NO;
+        gWasDisplayAsleep = displayAsleep;
+        if (reinit) {
             initDFRClient();
         }
         if (gDFRClient == nil) {

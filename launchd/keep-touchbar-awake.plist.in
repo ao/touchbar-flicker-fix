@@ -6,7 +6,7 @@
     <string>com.ao.keep-touchbar-awake</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/ao/Library/Application Support/KeepTouchBarAwake/keep-touchbar-awake</string>
+        <string>__BINARY__</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
